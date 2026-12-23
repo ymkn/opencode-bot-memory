@@ -153,19 +153,32 @@ export function dedupeAppend(currentText, candidates, { date = new Date(), proje
   return { text, added, skipped, overflow };
 }
 
-export function extractionPrompt(bot, conversationText) {
-  return [
+export function extractionPrompt(bot, conversationText, { switched = false } = {}) {
+  const lines = [
     `You are the memory-extraction pass for bot "${bot}".`,
     "Read the conversation below. Extract only durable facts the user stated explicitly:",
     "continuing facts, decisions, and corrections. Skip small talk, transient progress, and secrets.",
+    "Focus on facts newly appearing in the latest exchange; earlier facts were already processed by past passes.",
     "Merge synonyms; when a new fact replaces an old one, still record only the new fact.",
+  ];
+  if (switched) {
+    // Mid-session agent switch: the context mixes eras handled by other
+    // agents. Recording another era's facts into this bot's memory would
+    // contaminate it permanently, so fence the pass to this bot's segment.
+    lines.push(
+      "CAUTION: the agent was switched mid-session, so the earlier part of this conversation was handled by a different agent.",
+      `Record only facts stated while bot "${bot}" was active (the most recent part); never record another agent's segment into this bot's memory.`,
+    );
+  }
+  lines.push(
     `Call the memory_record tool exactly once with bot="${bot}" and the candidate lines`,
     "(one fact per line, no date prefix needed). If there is nothing durable, call it with an empty lines array.",
     "Do not answer the user; this is a background pass.",
     "",
     "--- conversation ---",
     conversationText,
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 export function tidyPrompt(bot, memoryText) {
@@ -207,4 +220,26 @@ export function archiveFileName(date) {
   const m = String(date.getMonth() + 1).padStart(2, "0");
   const d = String(date.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}.md`;
+}
+
+// Project -> bot bindings (auto-switch). Bindings are a plain JSON object
+// { "<absolute dir>": "<bot name>" }; matching is done on normalized paths:
+// separators unified to "/", no trailing slash, lowercased when the caller
+// says the filesystem is case-insensitive (Windows).
+export function normalizeDirPath(p, { caseInsensitive = false } = {}) {
+  let s = String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+  if (s === "") s = "/";
+  return caseInsensitive ? s.toLowerCase() : s;
+}
+
+export function matchProjectBot(bindings, dir, { caseInsensitive = false } = {}) {
+  const target = normalizeDirPath(dir, { caseInsensitive });
+  let best = null;
+  for (const [rawDir, bot] of Object.entries(bindings ?? {})) {
+    const key = normalizeDirPath(rawDir, { caseInsensitive });
+    if (target === key || target.startsWith(key + "/")) {
+      if (!best || key.length > best.key.length) best = { key, bot };
+    }
+  }
+  return best ? best.bot : null;
 }

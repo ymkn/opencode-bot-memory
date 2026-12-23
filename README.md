@@ -20,10 +20,19 @@ long-term memory, stored as plain Markdown on your machine.
   `memory/<topic>.md` files) into a bot here. Creates the bot if needed,
   otherwise merges with dedupe; never overwrites. Orca's `SOUL.md` is not
   imported (it carries Orca-specific operating rules).
-- Memory injection: the bot's `MEMORY.md` is injected into its sessions at
-  creation and re-injected after compaction, via a single session
-  instructions entry (key `bot.memory`). Turns in between do not re-inject,
-  so the prompt cache prefix stays stable.
+- Memory injection: the bot's `MEMORY.md` is held in a single session
+  instructions entry (key `bot.memory`) and reconciled against the
+  session's currently selected agent — checked at creation, at every agent
+  switch, after compaction, and at every turn start. Switching to another
+  bot swaps the entry; switching to a non-bot agent removes it. When
+  nothing changed, nothing is re-injected, so the prompt cache prefix
+  stays stable.
+- Project auto-switch (optional): `/bot-bind [<bot>]` records the current
+  directory in `projects.json` next to the bots folder. New sessions in a
+  bound directory (or below it, longest match wins) auto-select that bot,
+  and sessions moved into one do too. A manual agent switch is respected
+  for the rest of the session; background passes and subagent children are
+  never switched.
 - Turn-end auto-extraction: after a successful turn, an independent
   background session reviews the conversation and records only durable
   facts, decisions and corrections — through the `memory_record` tool only.
@@ -34,6 +43,8 @@ long-term memory, stored as plain Markdown on your machine.
   untouched; moved lines go to a dated archive, never deleted.
 - Tools: `memory_search` (search archived lines), `memory_reload`
   (explicitly re-read and re-inject memory; breaks the cache prefix).
+  Every tool's `bot` argument is optional and defaults to the bot of the
+  calling session.
 
 Only sessions whose agent name has a bot store are affected; all other
 sessions are left alone.
@@ -74,5 +85,5 @@ Overrides for testing: `BOT_MEMORY_BASE`, `BOT_MEMORY_AGENTS_DIR`,
 ## Development
 
 ```
-npm test   # node --test, 13 tests (core + store, temp dirs only)
+npm test   # node --test, 16 tests (core + store, temp dirs only)
 ```

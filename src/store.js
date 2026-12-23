@@ -5,7 +5,7 @@
 //   <base>/_deleted/YYYY-MM-DD/<bot>/   (bot-delete moves memory here, never erases)
 // Agent definitions live in opencode's own agents dir, handled by the caller.
 import { mkdir, readFile, writeFile, rename, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import {
   validateBotName,
@@ -18,6 +18,7 @@ import {
   parseOrcaMemory,
   parseMemory,
   parseMemoryLine,
+  normalizeDirPath,
 } from "./core.js";
 
 export function defaultBaseDir() {
@@ -208,4 +209,51 @@ export async function deleteBot(base, agentsDir, name, date = new Date()) {
   const { rm } = await import("node:fs/promises");
   await rm(join(agentsDir, `${name}.md`), { force: true });
   return { archivedTo: dest };
+}
+
+// Project -> bot bindings for auto-switch: one JSON file next to the bots
+// base dir (<parent of base>/projects.json), plain { "<dir>": "<bot>" } so
+// it can also be edited by hand. Keys are stored normalized. A missing or
+// invalid file reads as no bindings (auto-switch simply does nothing).
+export function bindingsPath(base) {
+  return join(dirname(base), "projects.json");
+}
+
+export async function readBindings(base) {
+  try {
+    const parsed = JSON.parse(await readFile(bindingsPath(base), "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const [dir, bot] of Object.entries(parsed)) {
+      if (typeof bot === "string" && bot) out[dir] = bot;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+async function writeBindings(base, bindings) {
+  await mkdir(dirname(base), { recursive: true });
+  await writeFile(bindingsPath(base), JSON.stringify(bindings, null, 2) + "\n", "utf8");
+}
+
+export async function bindProject(base, dir, bot, { caseInsensitive = false } = {}) {
+  validateBotName(bot);
+  const bindings = await readBindings(base);
+  bindings[normalizeDirPath(dir, { caseInsensitive })] = bot;
+  await writeBindings(base, bindings);
+  return bindings;
+}
+
+export async function unbindProject(base, dir, { caseInsensitive = false } = {}) {
+  const bindings = await readBindings(base);
+  const key = normalizeDirPath(dir, { caseInsensitive });
+  // Hand-edited files may hold unnormalized keys; drop any key that
+  // normalizes to the same path.
+  for (const k of Object.keys(bindings)) {
+    if (normalizeDirPath(k, { caseInsensitive }) === key) delete bindings[k];
+  }
+  await writeBindings(base, bindings);
+  return bindings;
 }

@@ -13,8 +13,11 @@ import {
   dedupeAppend,
   parseModelRef,
   parseOrcaMemory,
+  extractionPrompt,
+  matchProjectBot,
+  normalizeDirPath,
 } from "../src/core.js";
-import { createBot, readMemory, appendArchive, deleteBot, listBots, appendMemoryLines, applyTidy, readState, importOrcaMemory } from "../src/store.js";
+import { createBot, readMemory, appendArchive, deleteBot, listBots, appendMemoryLines, applyTidy, readState, importOrcaMemory, readBindings, bindProject, unbindProject } from "../src/store.js";
 
 test("validateBotName accepts simple names, rejects paths", () => {
   assert.equal(validateBotName("keeb-1"), "keeb-1");
@@ -178,4 +181,38 @@ test("store: applying the same tidy twice archives each line once", async () => 
   assert.deepEqual(archive.trim().split("\n").sort(), [...moved].sort());
   assert.equal(await readMemory(base, "keeb"), draft);
   assert.ok(before.includes("fact 25"));
+});
+
+test("core: extraction prompt fences switched sessions to the current bot's segment", () => {
+  const plain = extractionPrompt("keeb", "hello");
+  assert.ok(!plain.includes("CAUTION"));
+  assert.ok(plain.includes("latest exchange"));
+  const sw = extractionPrompt("keeb", "hello", { switched: true });
+  assert.ok(sw.includes("CAUTION: the agent was switched mid-session"));
+  assert.ok(sw.includes('bot "keeb" was active'));
+});
+
+test("core: project binding match is longest-prefix on normalized paths", () => {
+  const bindings = { "/home/u/proj": "alpha", "/home/u/proj/sub": "beta", "C:\\Work\\Keeb": "keeb" };
+  assert.equal(matchProjectBot(bindings, "/home/u/proj"), "alpha");
+  assert.equal(matchProjectBot(bindings, "/home/u/proj/other"), "alpha");
+  assert.equal(matchProjectBot(bindings, "/home/u/proj/sub/x"), "beta");
+  assert.equal(matchProjectBot(bindings, "/home/u/project"), null);
+  assert.equal(matchProjectBot(bindings, "/elsewhere"), null);
+  assert.equal(matchProjectBot(bindings, "c:/work/keeb/sub", { caseInsensitive: true }), "keeb");
+  assert.equal(matchProjectBot(bindings, "c:/work/keeb/sub"), null);
+  assert.equal(normalizeDirPath("C:\\Work\\Keeb\\"), "C:/Work/Keeb");
+});
+
+test("store: project bindings round-trip, tolerate invalid JSON", async () => {
+  const root = await mkdtemp(join(tmpdir(), "botmem-"));
+  const base = join(root, "share", "bots");
+  assert.deepEqual(await readBindings(base), {});
+  await bindProject(base, "/home/u/proj/", "keeb");
+  assert.deepEqual(await readBindings(base), { "/home/u/proj": "keeb" });
+  await unbindProject(base, "/home/u/proj");
+  assert.deepEqual(await readBindings(base), {});
+  const bp = join(root, "share", "projects.json");
+  await writeFile(bp, "{not json", "utf8");
+  assert.deepEqual(await readBindings(base), {});
 });
