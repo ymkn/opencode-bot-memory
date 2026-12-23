@@ -22,6 +22,7 @@ import {
   appendMemoryLines,
   applyTidy,
   readState,
+  writeState,
   readAgentModel,
 } from "./store.js";
 
@@ -161,7 +162,7 @@ export default Plugin.define({
         async execute({ bot, draft, archived }) {
           validateBotName(bot);
           const r = await applyTidy(BASE, bot, String(draft ?? ""), Array.isArray(archived) ? archived : []);
-          return { content: r.ok ? `tidy applied, ${r.removed} lines moved out` : `tidy rejected: ${r.problems.join("; ")}` };
+          return { content: r.ok ? `tidy applied, ${r.archived} lines archived` : `tidy rejected: ${r.problems.join("; ")}` };
         },
       });
       editor.add({
@@ -188,6 +189,7 @@ export default Plugin.define({
     // run the mechanical guards. Pass sessions carry metadata.purpose and
     // are never themselves extracted.
     const inFlight = new Set();
+    const tidyClaimed = new Set(); // bots whose tidy for today is claimed/spawned
     async function runBackgroundPass(ctx, sessionID, bot) {
       if (inFlight.has(sessionID)) return;
       inFlight.add(sessionID);
@@ -215,9 +217,18 @@ export default Plugin.define({
         } catch { /* context unavailable: extract from nothing rather than failing the loop */ }
         if (conversation) await spawn("extraction", extractionPrompt(bot, conversation.slice(0, 120000)));
         const state = await readState(BASE, bot);
-        if (state.lastTidy !== todayString()) {
+        if (state.lastTidy !== todayString() && !tidyClaimed.has(bot)) {
           const memory = await readMemory(BASE, bot);
-          if (memory.trim()) await spawn("tidy", tidyPrompt(bot, memory));
+          if (memory.trim()) {
+            // Claim the day BEFORE spawning: until the tidy applies, its
+            // lastTidy write has not landed, and every further turn-end
+            // would spawn another tidy over the same content (the slate
+            // E2E archived the same 20 lines twice this way). If the spawn
+            // itself fails, today is simply skipped and tomorrow retries.
+            tidyClaimed.add(bot);
+            await writeState(BASE, bot, { lastTidy: todayString() });
+            await spawn("tidy", tidyPrompt(bot, memory));
+          }
         }
       } catch { /* a failed pass is skipped; the next turn retries extraction */ }
       finally { inFlight.delete(sessionID); }

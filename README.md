@@ -3,9 +3,11 @@
 An OpenCode V2 server plugin that gives individual agents ("bots") their own
 long-term memory, stored as plain Markdown on your machine.
 
-> Status: pre-release. Implemented and unit-tested, but the background
-> extraction/tidy sessions have not yet been verified end-to-end in a live
-> session. Use accordingly.
+> Status: pre-release. Verified end-to-end on OpenCode Desktop 2.6.0
+> (bot creation, injection, turn-end extraction, tidy, archive search,
+> Orca import). Known residuals: whether post-compaction answers come
+> from re-injection or from the summary is not yet distinguishable, and
+> topic-file import is covered by unit tests only.
 
 ## What it does
 
@@ -72,5 +74,5 @@ Overrides for testing: `BOT_MEMORY_BASE`, `BOT_MEMORY_AGENTS_DIR`,
 ## Development
 
 ```
-npm test   # node --test, 12 tests (core + store, temp dirs only)
+npm test   # node --test, 13 tests (core + store, temp dirs only)
 ```

@@ -16,6 +16,8 @@ import {
   checkTidyDraft,
   todayString,
   parseOrcaMemory,
+  parseMemory,
+  parseMemoryLine,
 } from "./core.js";
 
 export function defaultBaseDir() {
@@ -111,17 +113,31 @@ export async function appendMemoryLines(base, name, lines, opts = {}) {
 // Apply a tidy draft only when the mechanical guard passes; archived lines
 // are appended to today's dated archive file first, then MEMORY.md is
 // replaced. A rejected draft leaves the file untouched.
+// Only lines that are actually in the current file and absent from the
+// draft count as archived: a second, duplicate tidy pass over an already
+// tidied file (same draft, same archived list) archives nothing again.
+// Found in the 2026-12-23 slate E2E, where two tidy passes archived the
+// same 20 lines twice.
 export async function applyTidy(base, name, draftText, archivedLines = [], date = new Date()) {
   validateBotName(name);
   return withBotLock(name, async () => {
     const current = await readMemory(base, name);
-    const check = checkTidyDraft(current, draftText, { archivedCount: archivedLines.length });
+    const currentByText = new Map(parseMemory(current).map((i) => [i.text, i.raw]));
+    const draftTexts = new Set(parseMemory(draftText).map((i) => i.text));
+    const effectiveArchived = [];
+    for (const raw of archivedLines) {
+      const item = parseMemoryLine(String(raw));
+      if (item && currentByText.has(item.text) && !draftTexts.has(item.text)) {
+        effectiveArchived.push(currentByText.get(item.text));
+      }
+    }
+    const check = checkTidyDraft(current, draftText, { archivedCount: effectiveArchived.length });
     if (!check.ok) return { ok: false, problems: check.problems };
-    if (archivedLines.length) await appendArchive(base, name, archivedLines, date);
+    if (effectiveArchived.length) await appendArchive(base, name, effectiveArchived, date);
     const body = draftText.endsWith("\n") ? draftText : draftText + "\n";
     await writeFile(join(botDir(base, name), "MEMORY.md"), body, "utf8");
     await writeState(base, name, { lastTidy: todayString(date) });
-    return { ok: true, removed: check.removed };
+    return { ok: true, removed: check.removed, archived: effectiveArchived.length };
   });
 }
 

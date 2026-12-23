@@ -153,3 +153,29 @@ test("store: importOrcaMemory creates bot, merges with dedupe, copies topics", a
 
   await assert.rejects(() => importOrcaMemory(base, agents, orca, "missing", {}), /not found/);
 });
+
+test("store: applying the same tidy twice archives each line once", async () => {
+  const root = await mkdtemp(join(tmpdir(), "botmem-"));
+  const base = join(root, "bots");
+  const agents = join(root, "agents");
+  await createBot(base, agents, "keeb", {});
+  const facts = Array.from({ length: 25 }, (_, i) => `2026-01-${String(i + 1).padStart(2, "0")} fact ${i + 1}`);
+  await appendMemoryLines(base, "keeb", facts, { date: new Date(2026, 0, 1) });
+  const before = await readMemory(base, "keeb");
+  const kept = facts.slice(0, 20);
+  const moved = facts.slice(20);
+  const draft = "# MEMORY — keeb\n" + kept.join("\n") + "\n";
+  const day = new Date(2026, 11, 23);
+  const r1 = await applyTidy(base, "keeb", draft, moved, day);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.archived, 5);
+  // Second, duplicate pass with the identical draft and archived list:
+  // nothing is removed any more, so nothing may be archived again.
+  const r2 = await applyTidy(base, "keeb", draft, moved, day);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.archived, 0);
+  const archive = await readFile(join(base, "keeb", "archive", "2026-12-23.md"), "utf8");
+  assert.deepEqual(archive.trim().split("\n").sort(), [...moved].sort());
+  assert.equal(await readMemory(base, "keeb"), draft);
+  assert.ok(before.includes("fact 25"));
+});
