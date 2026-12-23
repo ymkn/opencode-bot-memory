@@ -300,6 +300,7 @@ export default Plugin.define({
     // run the mechanical guards. Pass sessions carry metadata.purpose and
     // are never themselves extracted.
     const inFlight = new Set();
+    const passSessions = new Set(); // extraction/tidy session IDs spawned by this plugin
     const tidyClaimed = new Set(); // bots whose tidy for today is claimed/spawned
     async function runBackgroundPass(ctx, sessionID, bot) {
       if (inFlight.has(sessionID)) return;
@@ -319,7 +320,10 @@ export default Plugin.define({
             title: `${purposeName} for ${bot}`,
           });
           const id = created?.id ?? created?.sessionID;
-          if (id) await ctx.session.prompt({ sessionID: id, text });
+          if (id) {
+            passSessions.add(id);
+            await ctx.session.prompt({ sessionID: id, text });
+          }
         };
         let conversation = "";
         try {
@@ -362,6 +366,8 @@ export default Plugin.define({
           "session.compaction.ended",
           "session.execution.started",
           "session.execution.succeeded",
+          "session.execution.failed",
+          "session.execution.interrupted",
           "session.deleted",
         ],
       })) {
@@ -373,7 +379,20 @@ export default Plugin.define({
             switched.delete(sessionID);
             manualSessions.delete(sessionID);
             selfSwitches.delete(sessionID);
+            passSessions.delete(sessionID);
             continue;
+          }
+          // Background passes are throwaway: once a pass session's turn
+          // ends, its writes are done and the session itself is clutter in
+          // the session list, so remove it. Failed passes are kept (and
+          // only untracked) so the failure stays inspectable.
+          if (passSessions.has(sessionID)) {
+            if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted") {
+              passSessions.delete(sessionID);
+              try { await ctx.session.remove({ sessionID }); } catch { /* already gone */ }
+              continue;
+            }
+            if (event.type === "session.execution.failed") passSessions.delete(sessionID);
           }
           if (event.type === "session.execution.succeeded") {
             const bot = await botForSession(ctx, sessionID);
