@@ -11,6 +11,8 @@ import {
   agentFileContent,
   archiveFileName,
   dedupeAppend,
+  dedupeDraft,
+  normalizeFactText,
   parseModelRef,
   parseOrcaMemory,
   extractionPrompt,
@@ -82,6 +84,47 @@ test("dedupeAppend stamps dates, skips duplicate facts", () => {
   assert.deepEqual(r.added, ["2026-12-22 [proj:neige] fact two"]);
   assert.deepEqual(r.skipped, ["fact one"]);
   assert.ok(r.text.includes("2026-12-22 [proj:neige] fact two"));
+});
+
+test("dedupeAppend skips surface variants of a recorded fact", () => {
+  const cur = "# MEMORY — keeb\n2026-01-01 好きな色は青です。\n2026-01-02 Price is 1000 yen\n";
+  const r = dedupeAppend(cur, ["好きな色は青です", "price is 1,000 yen", "price  is  1000 yen", "brand new fact"], { date: new Date(2026, 11, 22) });
+  // punctuation/whitespace/case variants of recorded facts are skipped;
+  // a genuinely different fact (comma in the number is a different string
+  // after normalisation) is still added.
+  assert.deepEqual(r.skipped, ["好きな色は青です", "price  is  1000 yen"]);
+  assert.equal(r.added.length, 2);
+  assert.equal(normalizeFactText("ＡＢＣ　123。"), "abc123");
+});
+
+test("dedupeDraft drops later duplicates, keeps headers and first occurrence", () => {
+  const draft = "# MEMORY — keeb\n2026-01-01 fact one\n2026-01-02 fact two\n2026-01-03 fact one\n2026-01-04 FACT TWO\n";
+  const r = dedupeDraft(draft);
+  assert.deepEqual(r.dropped, ["2026-01-03 fact one", "2026-01-04 FACT TWO"]);
+  assert.ok(r.text.startsWith("# MEMORY — keeb\n"));
+  assert.equal(r.text.match(/fact one/g).length, 1);
+});
+
+test("store: applyTidy cleans a draft that duplicates a fact internally", async () => {
+  const root = await mkdtemp(join(tmpdir(), "botmem-dup-"));
+  const base = join(root, "bots");
+  const agents = join(root, "agents");
+  await createBot(base, agents, "keeb", {});
+  await appendMemoryLines(base, "keeb", ["fact one", "fact two"], { date: new Date(2026, 11, 22) });
+  const mem = await readMemory(base, "keeb");
+  const draft = mem + "2026-12-23 fact one\n";
+  const ok = await applyTidy(base, "keeb", draft, [], new Date(2026, 11, 22));
+  assert.equal(ok.ok, true);
+  const after = await readMemory(base, "keeb");
+  assert.equal(after.match(/fact one/g).length, 1);
+});
+
+test("core: extraction prompt lists already-recorded facts when memory is given", () => {
+  const p = extractionPrompt("keeb", "user: hi", { memoryText: "# MEMORY — keeb\n2026-01-01 fact one\n" });
+  assert.ok(p.includes("ALREADY recorded"));
+  assert.ok(p.includes("2026-01-01 fact one"));
+  const bare = extractionPrompt("keeb", "user: hi", {});
+  assert.ok(!bare.includes("ALREADY recorded"));
 });
 
 test("store step2: appendMemoryLines dedupes, applyTidy guards and records state", async () => {

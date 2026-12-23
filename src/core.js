@@ -129,20 +129,52 @@ export function todayString(date = new Date()) {
 
 // Dedupe-append candidate lines to MEMORY.md text. A candidate counts as a
 // duplicate when an existing line has the same fact text (prefixes ignored).
+// Conservative normalisation for duplicate detection: Unicode NFKC,
+// case-folded, all whitespace removed, trailing sentence punctuation
+// stripped. Two facts that differ only in those surface features are the
+// same fact; anything more aggressive (synonyms, rewording) is left to
+// the tidy pass, which is the layer that rewrites text anyway.
+export function normalizeFactText(text) {
+  return String(text)
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/[。、．,.!！?？]+$/u, "");
+}
+
+// Drop later occurrences of the same fact (by normalised text) from a
+// whole-file draft, keeping the first occurrence and every non-fact line
+// (headers, blanks). Returns the cleaned text and what was dropped.
+export function dedupeDraft(text) {
+  const seen = new Set();
+  const kept = [];
+  const dropped = [];
+  for (const line of String(text).split("\n")) {
+    const item = parseMemoryLine(line);
+    if (!item) { kept.push(line); continue; }
+    const key = normalizeFactText(item.text);
+    if (seen.has(key)) { dropped.push(item.raw); continue; }
+    seen.add(key);
+    kept.push(line);
+  }
+  return { text: kept.join("\n"), dropped };
+}
+
 // New lines without a date get today's date; lines are capped at the hard
 // limit (overflow is reported, not silently dropped, so the caller can
 // archive it instead).
 export function dedupeAppend(currentText, candidates, { date = new Date(), project = null } = {}) {
   const existing = parseMemory(currentText);
-  const seen = new Set(existing.map((i) => i.text));
+  const seen = new Set(existing.map((i) => normalizeFactText(i.text)));
   const added = [];
   const skipped = [];
   const stamp = todayString(date);
   for (const raw of candidates ?? []) {
     const item = parseMemoryLine(String(raw));
     if (!item) continue;
-    if (seen.has(item.text)) { skipped.push(item.raw); continue; }
-    seen.add(item.text);
+    const key = normalizeFactText(item.text);
+    if (seen.has(key)) { skipped.push(item.raw); continue; }
+    seen.add(key);
     const line = item.date ? item.raw : `${item.pinned ? "! " : ""}${stamp} ${project && !item.project ? `[proj:${project}] ` : ""}${item.text}`;
     added.push(line);
   }
@@ -153,7 +185,7 @@ export function dedupeAppend(currentText, candidates, { date = new Date(), proje
   return { text, added, skipped, overflow };
 }
 
-export function extractionPrompt(bot, conversationText, { switched = false } = {}) {
+export function extractionPrompt(bot, conversationText, { switched = false, memoryText = "" } = {}) {
   const lines = [
     `You are the memory-extraction pass for bot "${bot}".`,
     "Read the conversation below. Extract only durable facts the user stated explicitly:",
@@ -161,6 +193,15 @@ export function extractionPrompt(bot, conversationText, { switched = false } = {
     "Focus on facts newly appearing in the latest exchange; earlier facts were already processed by past passes.",
     "Merge synonyms; when a new fact replaces an old one, still record only the new fact.",
   ];
+  const recorded = parseMemory(memoryText ?? "").map((i) => i.raw);
+  if (recorded.length) {
+    lines.push(
+      "The facts below are ALREADY recorded in MEMORY.md. Do not record them again in any wording;",
+      "when a conversation fact only restates one of them, skip it. A fact that updates or corrects",
+      "a recorded one is new: record only the updated version.",
+      ...recorded.map((r) => `- ${r}`),
+    );
+  }
   if (switched) {
     // Mid-session agent switch: the context mixes eras handled by other
     // agents. Recording another era's facts into this bot's memory would

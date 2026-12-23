@@ -330,7 +330,10 @@ export default Plugin.define({
           const c = await ctx.session.context({ sessionID });
           conversation = typeof c === "string" ? c : JSON.stringify(c ?? "");
         } catch { /* context unavailable: extract from nothing rather than failing the loop */ }
-        if (conversation) await spawn("extraction", extractionPrompt(bot, conversation.slice(0, 120000), { switched: switched.has(sessionID) }));
+        if (conversation) {
+          const currentMemory = await readMemory(BASE, bot);
+          await spawn("extraction", extractionPrompt(bot, conversation.slice(0, 120000), { switched: switched.has(sessionID), memoryText: currentMemory }));
+        }
         const state = await readState(BASE, bot);
         if (state.lastTidy !== todayString() && !tidyClaimed.has(bot)) {
           // Claim synchronously, before any further await: two sessions of

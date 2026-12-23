@@ -13,6 +13,7 @@ import {
   emptyMemoryContent,
   archiveFileName,
   dedupeAppend,
+  dedupeDraft,
   checkTidyDraft,
   todayString,
   parseOrcaMemory,
@@ -123,6 +124,10 @@ export async function applyTidy(base, name, draftText, archivedLines = [], date 
   validateBotName(name);
   return withBotLock(name, async () => {
     const current = await readMemory(base, name);
+    // A draft that itself lists the same fact twice (the tidy model kept
+    // two wordings of one fact) is cleaned mechanically before the guard:
+    // the guard checks what leaves the file, not duplication inside it.
+    draftText = dedupeDraft(draftText).text;
     const currentByText = new Map(parseMemory(current).map((i) => [i.text, i.raw]));
     const draftTexts = new Set(parseMemory(draftText).map((i) => i.text));
     const effectiveArchived = [];
