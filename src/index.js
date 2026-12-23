@@ -351,6 +351,34 @@ export default Plugin.define({
       finally { inFlight.delete(sessionID); }
     }
 
+    // Startup sweep: recover pass sessions orphaned by a restart. A pass
+    // belonging to this server instance cannot be running yet (passes
+    // spawn only in reaction to events), so any pass session found now
+    // either finished without being removed or was left behind when the
+    // previous instance died. One guard: a session with no outcome that
+    // was updated in the last 15 minutes could be running under another
+    // instance sharing the same store, so it is left alone.
+    async function sweepOrphanPasses() {
+      try {
+        const now = Date.now();
+        let cursor;
+        // session.list is paginated ({ data, cursor }); walk the pages.
+        for (let page = 0; page < 20; page++) {
+          const res = await ctx.session.list({ limit: 200, order: "desc", ...(cursor ? { cursor } : {}) });
+          const items = Array.isArray(res) ? res : res?.data ?? [];
+          for (const s of items) {
+            const purpose = s?.metadata?.purpose ?? s?.metadata?.botMemoryPurpose;
+            if (purpose !== "extraction" && purpose !== "tidy") continue;
+            if (!s?.outcome && now - (s?.time?.updated ?? 0) < 15 * 60 * 1000) continue;
+            try { await ctx.session.remove({ sessionID: s.id }); } catch { /* already gone */ }
+          }
+          cursor = res?.cursor?.next;
+          if (!cursor) break;
+        }
+      } catch { /* best effort: the sweep must never break plugin startup */ }
+    }
+    void sweepOrphanPasses();
+
     // Event loop: injection is reconciled whenever the selected agent may
     // have changed — at creation (the agent may only be picked afterwards,
     // so creation alone cannot be trusted), at every agent switch, after
@@ -385,18 +413,26 @@ export default Plugin.define({
           // Background passes are throwaway: once a pass session's turn
           // ends, its writes are done and the session itself is clutter in
           // the session list, so remove it. Failed passes are kept (and
-          // only untracked) so the failure stays inspectable.
-          if (passSessions.has(sessionID)) {
-            if (event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted") {
+          // only untracked) so the failure stays inspectable. A pass is
+          // recognised by the in-process tracking set OR by its session
+          // metadata, so passes orphaned by a restart (tracking lost) are
+          // still recognised when their terminal event arrives.
+          if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {
+            let info = null;
+            try { info = await ctx.session.get({ sessionID }); } catch { /* judged by tracking only */ }
+            const purpose = info?.metadata?.purpose ?? info?.metadata?.botMemoryPurpose;
+            const isPass = passSessions.has(sessionID) || purpose === "extraction" || purpose === "tidy";
+            if (isPass) {
               passSessions.delete(sessionID);
-              try { await ctx.session.remove({ sessionID }); } catch { /* already gone */ }
+              if (event.type !== "session.execution.failed") {
+                try { await ctx.session.remove({ sessionID }); } catch { /* already gone */ }
+              }
               continue;
             }
-            if (event.type === "session.execution.failed") passSessions.delete(sessionID);
-          }
-          if (event.type === "session.execution.succeeded") {
-            const bot = await botForSession(ctx, sessionID);
-            if (bot) void runBackgroundPass(ctx, sessionID, bot);
+            if (event.type === "session.execution.succeeded") {
+              const bot = await botForSession(ctx, sessionID);
+              if (bot) void runBackgroundPass(ctx, sessionID, bot);
+            }
             continue;
           }
           if (event.type === "session.agent.selected") {
