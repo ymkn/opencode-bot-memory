@@ -1,0 +1,155 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, readdir, mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  validateBotName,
+  parseMemoryLine,
+  formatInjection,
+  checkTidyDraft,
+  agentFileContent,
+  archiveFileName,
+  dedupeAppend,
+  parseModelRef,
+  parseOrcaMemory,
+} from "../src/core.js";
+import { createBot, readMemory, appendArchive, deleteBot, listBots, appendMemoryLines, applyTidy, readState, importOrcaMemory } from "../src/store.js";
+
+test("validateBotName accepts simple names, rejects paths", () => {
+  assert.equal(validateBotName("keeb-1"), "keeb-1");
+  assert.throws(() => validateBotName("../evil"));
+  assert.throws(() => validateBotName("Has Upper"));
+  assert.throws(() => validateBotName(""));
+});
+
+test("parseMemoryLine reads pin/date/project prefixes", () => {
+  const a = parseMemoryLine("! 2026-01-02 [proj:neige] prefers choc switches");
+  assert.deepEqual(
+    { pinned: a.pinned, date: a.date, project: a.project, text: a.text },
+    { pinned: true, date: "2026-01-02", project: "neige", text: "prefers choc switches" },
+  );
+  const b = parseMemoryLine("dateless fact");
+  assert.equal(b.date, null);
+  assert.equal(parseMemoryLine("# heading"), null);
+  assert.equal(parseMemoryLine("   "), null);
+});
+
+test("formatInjection is stable and timestamp-free", () => {
+  const x = formatInjection("keeb", "2026-01-02 fact one\n");
+  assert.equal(x, formatInjection("keeb", "2026-01-02 fact one\n"));
+  assert.ok(!/\d{2}:\d{2}/.test(x));
+  assert.ok(formatInjection("keeb", "").includes("(no memory recorded yet)"));
+});
+
+test("checkTidyDraft protects pinned and dateless lines, caps moves", () => {
+  const current = [
+    "! pinned fact",
+    "dateless fact",
+    "2026-01-01 old fact",
+    "2026-01-02 kept fact",
+  ].join("\n");
+  const good = ["! pinned fact", "dateless fact", "2026-01-02 kept fact"].join("\n");
+  assert.equal(checkTidyDraft(current, good, { archivedCount: 1 }).ok, true);
+  const dropPinned = ["dateless fact", "2026-01-02 kept fact"].join("\n");
+  assert.equal(checkTidyDraft(current, dropPinned, { archivedCount: 2 }).ok, false);
+  const unarchived = checkTidyDraft(current, good, { archivedCount: 0 });
+  assert.equal(unarchived.ok, false);
+});
+
+test("agentFileContent includes optional model only when given", () => {
+  assert.ok(!agentFileContent("keeb", {}).includes("model:"));
+  assert.ok(agentFileContent("keeb", { model: "openai/x" }).includes("model: openai/x"));
+});
+
+test("archiveFileName is YYYY-MM-DD.md", () => {
+  assert.equal(archiveFileName(new Date(2026, 11, 22)), "2026-12-22.md");
+});
+
+test("parseModelRef splits provider/id and variant", () => {
+  assert.deepEqual(parseModelRef("openai/gpt-x#high"), { providerID: "openai", id: "gpt-x", variant: "high" });
+  assert.deepEqual(parseModelRef("openai/gpt-x"), { providerID: "openai", id: "gpt-x" });
+  assert.equal(parseModelRef("no-slash"), undefined);
+  assert.equal(parseModelRef(undefined), undefined);
+});
+
+test("dedupeAppend stamps dates, skips duplicate facts", () => {
+  const cur = "# MEMORY — keeb\n2026-01-01 fact one\n";
+  const r = dedupeAppend(cur, ["fact one", "fact two"], { date: new Date(2026, 11, 22), project: "neige" });
+  assert.deepEqual(r.added, ["2026-12-22 [proj:neige] fact two"]);
+  assert.deepEqual(r.skipped, ["fact one"]);
+  assert.ok(r.text.includes("2026-12-22 [proj:neige] fact two"));
+});
+
+test("store step2: appendMemoryLines dedupes, applyTidy guards and records state", async () => {
+  const root = await mkdtemp(join(tmpdir(), "botmem2-"));
+  const base = join(root, "bots");
+  const agents = join(root, "agents");
+  await createBot(base, agents, "keeb", {});
+  const a = await appendMemoryLines(base, "keeb", ["fact one", "fact one", "! pinned two"], { date: new Date(2026, 11, 22) });
+  assert.equal(a.added.length, 2);
+  const rejected = await applyTidy(base, "keeb", "# MEMORY — keeb\n", [], new Date(2026, 11, 22));
+  assert.equal(rejected.ok, false); // would drop the pinned line unarchived
+  const mem = await readMemory(base, "keeb");
+  assert.ok(mem.includes("fact one"));
+  const draft = mem.split("\n").filter((l) => !l.includes("fact one")).join("\n");
+  const ok = await applyTidy(base, "keeb", draft, ["2026-12-22 fact one"], new Date(2026, 11, 22));
+  assert.equal(ok.ok, true);
+  assert.equal((await readState(base, "keeb")).lastTidy, "2026-12-22");
+});
+
+test("store: create -> read -> archive -> delete preserves memory", async () => {
+  const root = await mkdtemp(join(tmpdir(), "botmem-"));
+  const base = join(root, "bots");
+  const agents = join(root, "agents");
+  const { agentPath } = await createBot(base, agents, "keeb", { model: "openai/x" });
+  assert.ok((await readFile(agentPath, "utf8")).includes("model: openai/x"));
+  assert.deepEqual(await listBots(base), ["keeb"]);
+  assert.ok((await readMemory(base, "keeb")).includes("# MEMORY — keeb"));
+  await assert.rejects(() => createBot(base, agents, "keeb", {}), /already exists/);
+  const p = await appendArchive(base, "keeb", ["2026-01-01 evicted fact"], new Date(2026, 11, 22));
+  assert.ok(p.endsWith("2026-12-22.md"));
+  const { archivedTo } = await deleteBot(base, agents, "keeb", new Date(2026, 11, 22));
+  assert.deepEqual(await listBots(base), []);
+  const kept = await readdir(join(archivedTo, "archive"));
+  assert.deepEqual(kept, ["2026-12-22.md"]);
+});
+
+test("parseOrcaMemory takes bullet facts only, keeps dates", () => {
+  const text = [
+    "# Memory",
+    "",
+    "One line per fact, newest first. Longer notes go in memory/<topic>.md.",
+    "- 2026-12-04 fact one",
+    "- 2026-11-22 fact two",
+    "",
+    "not a fact line",
+  ].join("\n");
+  assert.deepEqual(parseOrcaMemory(text), ["2026-12-04 fact one", "2026-11-22 fact two"]);
+});
+
+test("store: importOrcaMemory creates bot, merges with dedupe, copies topics", async () => {
+  const root = await mkdtemp(join(tmpdir(), "botmem-"));
+  const base = join(root, "bots");
+  const agents = join(root, "agents");
+  const orca = join(root, "orca-bots");
+  const src = join(orca, "keeb-man");
+  await mkdir(join(src, "memory"), { recursive: true });
+  await writeFile(join(src, "MEMORY.md"), "# Memory\n\n- 2026-12-04 fact one\n- 2026-11-22 fact two\n", "utf8");
+  await writeFile(join(src, "memory", "keyboards.md"), "# keyboards\n", "utf8");
+
+  const r1 = await importOrcaMemory(base, agents, orca, "keeb-man", {});
+  assert.equal(r1.created, true);
+  assert.equal(r1.added.length, 2);
+  assert.deepEqual(r1.topics, ["keyboards.md"]);
+  const mem = await readMemory(base, "keeb-man");
+  assert.ok(mem.includes("2026-12-04 fact one"));
+  assert.ok((await readFile(join(base, "keeb-man", "topics", "keyboards.md"), "utf8")).includes("# keyboards"));
+
+  const r2 = await importOrcaMemory(base, agents, orca, "keeb-man", {});
+  assert.equal(r2.created, false);
+  assert.equal(r2.added.length, 0);
+  assert.equal(r2.skipped.length, 2);
+
+  await assert.rejects(() => importOrcaMemory(base, agents, orca, "missing", {}), /not found/);
+});

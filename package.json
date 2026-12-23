@@ -1,0 +1,17 @@
+{
+  "exports": {
+    ".": "./src/index.js",
+    "./server": "./src/index.js"
+  },
+  "name": "bot-memory",
+  "scripts": {
+    "test": "node --test test/core.test.js"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Per-agent long-term memory for OpenCode V2: plain-Markdown MEMORY.md per bot agent, with turn-end extraction and line-count tidy.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ymkn/opencode-bot-agent"
+  }
+}
