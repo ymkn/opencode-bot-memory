@@ -329,14 +329,16 @@ export default Plugin.define({
         if (conversation) await spawn("extraction", extractionPrompt(bot, conversation.slice(0, 120000), { switched: switched.has(sessionID) }));
         const state = await readState(BASE, bot);
         if (state.lastTidy !== todayString() && !tidyClaimed.has(bot)) {
+          // Claim synchronously, before any further await: two sessions of
+          // the same bot ending turns together interleave in the awaits
+          // below, and a check-then-claim gap let both spawn a tidy (seen
+          // in the 2026-12-23 verify2 run: 2 tidy sessions per bot). The
+          // claim also lands in state before spawning, so a restart cannot
+          // re-spawn either. If the spawn itself fails, today is simply
+          // skipped and tomorrow retries.
+          tidyClaimed.add(bot);
           const memory = await readMemory(BASE, bot);
           if (memory.trim()) {
-            // Claim the day BEFORE spawning: until the tidy applies, its
-            // lastTidy write has not landed, and every further turn-end
-            // would spawn another tidy over the same content (the slate
-            // E2E archived the same 20 lines twice this way). If the spawn
-            // itself fails, today is simply skipped and tomorrow retries.
-            tidyClaimed.add(bot);
             await writeState(BASE, bot, { lastTidy: todayString() });
             await spawn("tidy", tidyPrompt(bot, memory));
           }
